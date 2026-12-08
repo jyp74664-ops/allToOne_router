@@ -1,0 +1,41 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+.env
+*.db
+# SQLite 的 WAL 侧车文件（flowgate.db-wal / -shm / -journal）不被 *.db 匹配，
+# 服务跑着时它们会一直存在，不加这两行 `git add -A` 会把几十 MB 二进制带进提交
+*.db-wal
+*.db-shm
+*.db-journal
+*.jsonl
+providers.json
+config.json
+models_meta.json
+routers.json
+history.jsonl
+usage.jsonl
+announcement_cache.json
+announcement.json
+*.lock
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.idea/
+node_modules/
+proxy_b64.txt
+fix_proxy.ps1
+backups/
+# 测评中间产物（报告保留，原始数据按需要提交）
+speed_*.json
+summary_rows.json
+
+# 本地临时备份（不进仓库）
+*.bak-*
+
+# 进站留痕（app.py 的 inbound.log），只是排查用，不进仓库
+logs/
