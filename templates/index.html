@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>模型监控</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+  <script src="/static/filter-state.js"></script>
+
+  <!-- 管理门禁 -->
+  <div id="adminGate" class="admin-gate" style="display:none;">
+    <div class="admin-gate-card">
+      <div class="admin-gate-title">FlowGate 管理</div>
+      <div class="admin-gate-sub">局域网访问，请输入管理密码</div>
+      <input type="password" id="gatePassword" placeholder="管理密码"
+        onkeydown="if(event.key==='Enter')submitGate()">
+      <button class="btn btn-primary" onclick="submitGate()">登录</button>
+      <div id="gateTip" class="admin-gate-tip"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <div id="selection-box" class="selection-box"></div>
+
+  <div class="mac-window">
+    <div class="mac-content">
+      <!-- 头部两排：第一排页签（分段控件）+ 三个开关胶囊靠右；第二排动作工具条。
+           开关和按钮分组，不再从左到右一字排开，视觉重量靠右平衡 -->
+      <div class="header-actions">
+        <div class="ha-toprow">
+          <div class="main-tabs" role="tablist">
+            <button id="tab-monitor" class="btn main-tab-btn active-tab" onclick="switchMainTab('monitor')">📡 实时监控</button>
+            <button id="tab-provider" class="btn main-tab-btn" onclick="switchMainTab('provider')">🔌 上游提供商</button>
+            <button id="tab-quota" class="btn main-tab-btn" onclick="switchMainTab('quota')">🎚 额度管家</button>
+            <button id="tab-usage" class="btn main-tab-btn" onclick="switchMainTab('usage')">📊 消耗统计</button>
+            <button id="tab-requests" class="btn main-tab-btn" onclick="switchMainTab('requests')">🧾 最近请求</button>
+          </div>
+          <div class="switch-pills">
+            <label class="pill-toggle" title="开启后将推理字段合并到回复内容中">
+              <input type="checkbox" id="mergeReasoningSwitch" checked onchange="toggleMergeReasoning(this.checked)">
+              <span class="pill-body"><span class="pill-dot"></span>合并推理</span>
+            </label>
+            <label class="pill-toggle"
+              title="开启：按你的提问语种，自动在上游请求里注入「请用中文/英文回答」。关闭：完全不注入，适合 JSON 输出、写代码、工具调用——这些场景加语言提示反而是干扰">
+              <input type="checkbox" id="langHintSwitch" checked onchange="toggleLangHint(this.checked)">
+              <span class="pill-body"><span class="pill-dot"></span>语言提示</span>
+            </label>
+            <label class="pill-toggle"
+              title="开启后每 30 分钟自动巡检全部已勾选的模型（等同手动点「立即检测」），会持续消耗上游额度。不会立即执行，关闭后当前这一轮仍会跑完">
+              <input type="checkbox" id="autoValidateSwitch" onchange="toggleAutoValidate(this.checked)">
+              <span class="pill-body"><span class="pill-dot"></span>自动巡检</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="tool-bar">
+          <button class="btn btn-primary" onclick="openRouterManager()">🔀 路由配置</button>
+          <!-- 配置类按钮靠左独占一端；工具类与动作类整体靠右，用 margin-left:auto 顶开 -->
+          <button class="btn btn-quiet" onclick="syncRateLimits()" id="syncRateBtn" style="margin-left:auto;"
+            title="从 GitHub awesome-free-llm-apis 自动同步最新模型速率限制信息，并匹配到本地模型列表中">
+            ⏱ 同步速率
+          </button>
+          <!-- 检测日志入口 -->
+          <button class="btn btn-icon btn-quiet" onclick="openCheckLog()" id="checkLogBtn"
+            title="查看最近一次检测日志：上为单服务商日志，下为全量日志，含每个模型的状态含义、HTTP 状态码与上游原文">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+            </svg>
+          </button>
+          <!-- 立即检测会真的跑一轮探测、消耗上游额度，误点代价高：
+               两个工具类按钮做成透明文字样式，只有它保留按钮底色，形成「工具 → 动作」层次 -->
+          <span class="tool-sep"></span>
+          <button class="btn" onclick="checkAll()" id="checkAllBtn"
+            title="只检测各服务商下已勾选（启用）的模型，未勾选的模型不会探测，也不消耗上游额度">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.5 2v6h-6M2.13 15.57a9 9 0 1 0 3.1-8.54L2.5 9M2.5 9V3h6" />
+            </svg>
+            立即检测
+          </button>
+        </div>
+      </div>
+
+      <!-- 检测完成日志气泡 -->
+      <div id="checkLogBubble" class="check-log-bubble" style="display:none;">
+        <span class="check-log-bubble-icon">✅</span>
+        <span id="checkLogBubbleText" class="check-log-bubble-text">检测完成</span>
+      </div>
+
+      <div id="monitor-view">
+        <div class="poll-bar">
+          <div class="live">
+            <div class="live-dot"></div>
+            手动检测模式（点击按钮触发）
+          </div>
+          <div id="pollStatus">状态加载中...</div>
+        </div>
+
+        <div class="provider-card"
+          style="margin-bottom: 24px; border-color: var(--accent-primary); box-shadow: 0 0 10px rgba(0,122,255,0.1);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <div class="p-name" style="color: var(--accent-primary); margin-bottom: 0;">🚀 本地接口信息 (Local Gateway)</div>
+          </div>
+          <div class="copy-row">
+            <span>Base URL:</span>
+            <code id="localBaseUrl">http://127.0.0.1:8777/v1</code>
+            <button class="btn-copy"
+              onclick="copyText(document.getElementById('localBaseUrl').innerText, this)">Copy</button>
+          </div>
+          <div class="copy-row">
+            <span>API Key:</span>
+            <code id="localApiKey">登录后可查看</code>
+            <button class="btn-copy" onclick="copyText(document.getElementById('localApiKey').innerText, this)">Copy</button>
+          </div>
+        </div>
+
+        <script>
+          document.getElementById('localBaseUrl').innerText = window.location.protocol + "//" + window.location.host + "/v1";
+        </script>
+
+        <div class="providers-section" id="providersSection-monitor" style="margin-bottom: 16px;"></div>
+
+        <div class="filter-bar">
+          <div style="display: flex; align-items: center; margin-right: 12px;">
+            <label class="switch">
+              <input type="checkbox" id="hideZeroSuccess" onchange="renderStability(); saveFilterState()">
+              <span class="slider"></span>
+            </label>
+            <span style="margin-left: 8px; font-size:13px; color:var(--text-secondary);">隐藏从未成功调用的模型</span>
+          </div>
+          <select id="stabilityHours" onchange="loadStability(); saveFilterState()">
+            <option value="1">最近 1 小时</option>
+            <option value="6">最近 6 小时</option>
+            <option value="24" selected>最近 24 小时</option>
+            <option value="72">最近 3 天</option>
+            <option value="168">最近 7 天</option>
+          </select>
+          <select id="stableFilter" onchange="renderStability(); saveFilterState()">
+            <option value="all">全部可用性状态</option>
+            <option value="high">稳定 (≥90%)</option>
+            <option value="mid">存在波动 (50%-90%)</option>
+            <option value="low">服务异常 (&lt;50%)</option>
+          </select>
+          <select id="providerFilter" onchange="renderStability(); saveFilterState()">
+            <option value="all">全部提供商</option>
+          </select>
+          <input type="text" id="stableSearch" placeholder="搜索模型标识..." oninput="renderStability(); saveFilterState()">
+          <button class="btn" id="speedTestBtn" onclick="runSpeedTest(this)" style="margin-left:auto;flex-shrink:0;"
+            title="对当前表格里筛出来的这一列模型逐个发一次流式请求（生成 128 token），测量首 Token 延迟与真实解码速度。首测超过 500 tok/s 会再补测两次取平均（该行最多消耗 384 token）。测的是当前视图，与「模型管理」里的勾选无关；会消耗上游额度，需要时再点">⚡ 测速</button>
+          <button class="btn" id="refreshListBtn" onclick="refreshMonitorList(this)" style="flex-shrink:0;"
+            title="重新拉取模型清单与当前时间窗口的检测统计（只读数据，不发起检测、不消耗上游额度）">↻ 刷新</button>
+        </div>
+
+        <div style="font-size:12px;color:var(--text-secondary);margin:0 0 10px;line-height:1.6;">
+          数据来源：<b>检测探针</b>——点「立即检测」或服务商卡片上的「🔍 检查」才会写入；经网关转发的聊天请求不计入本表。<b>实测速度 / 首 Token</b>来自手动「⚡ 测速」（流式 128 token），不会自动运行；只想测某一个模型时，点该行「实测速度」后面的 <b>⚡</b> 图标即可。
+        </div>
+
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="model">模型名称 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="size">模型大小 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="availability">SLA 可用率 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="context_length">上下文窗口 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="rate_limit">⏱ 速率限制 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="checks">探针次数 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="ok">成功 / 失败 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="avg_latency_ms">平均延迟 <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="ttft_ms"
+                  title="首 Token 延迟（TTFT）：从发出请求到收到第一个内容 token 的时间，包含网络往返与上游排队。越小越跟手">首 Token <span class="sort-icon">⇅</span></th>
+                <th class="sortable" data-sort="real_tps"
+                  title="实测生成速度：流式请求生成 128 个 token，只统计首 token 之后的解码阶段（token 数 − 1）÷ 解码耗时。首测超过 500 tok/s 会自动补测两次取平均，数字后的 ×3 表示 3 次均值。数字前带 ≈ 表示上游把整段内容一次返回（没有逐 token 推流），解码速度测不出来，显示的是端到端吞吐（含首 Token 等待）。只有点「⚡ 测速」才会更新，未测过显示 --">实测速度 <span class="sort-icon">⇅</span></th>
+              </tr>
+            </thead>
+            <tbody id="stableBody"></tbody>
+          </table>
+        </div>
+      </div> <!-- end monitor-view -->
+
+      <div id="provider-view" style="display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; margin-top: 8px;">
+          <h2 style="font-size: 16px; font-weight: 600;">上游提供商</h2>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn" id="refreshProvidersBtn" onclick="refreshProviderList(this)"
+              title="重新拉取提供商列表与各模型状态（只读数据，不发起检测、不消耗上游额度）">↻ 刷新</button>
+            <button class="btn" onclick="openAdvanced()" title="缓存、路由策略、虚拟 Key">⚙️ 高级</button>
+            <button class="btn" onclick="syncAllFreeModels()" id="syncFreeModelsBtn"
+              title="对每个提供商重新拉一次上游 /models，按上游 pricing 只保留免费模型，并覆盖该提供商的模型列表（会清空未勾选列表和手动勾选的结果，已确认下线的模型不会加回）。只改模型清单，不做健康检测、不改 Key">↻ 同步全部免费模型</button>
+            <button class="btn btn-primary" onclick="openProviderEditor()" id="addProviderBtn">+ 添加提供商</button>
+          </div>
+        </div>
+        <div class="providers-section" id="providersSection-provider"></div>
+      </div> <!-- end provider-view -->
+
+      <div id="usage-view" style="display: none;">
+        <div
+          style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; margin-top: 8px;">
+          <h2 style="font-size: 16px; font-weight: 600;">消耗统计</h2>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn" onclick="refreshPrices(this)"
+              title="只拉上游 /models 里的价格写入价格表，不改动模型列表、不发起检测；用于让成本账本有数据">↻ 同步价格</button>
+            <button class="btn btn-primary usage-tab" data-days="1" onclick="switchUsageTab(1)">今日</button>
+            <button class="btn usage-tab" data-days="7" onclick="switchUsageTab(7)">近 7 天</button>
+            <button class="btn usage-tab" data-days="30" onclick="switchUsageTab(30)">近 30 天</button>
+          </div>
+        </div>
+        <div id="usageOverview"
+          style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px;"></div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>渠道 · 模型</th>
+                <th width="120">请求数</th>
+                <th width="160">输入 Token</th>
+                <th width="160">输出 Token</th>
+                <th width="160">合计 Token</th>
+              </tr>
+            </thead>
+            <tbody id="usageBody">
+              <tr>
+                <td colspan="5" class="empty">加载中...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div> <!-- end usage-view -->
+
+      <!-- 额度管家：从「消耗统计」里独立出来的页签，只管每日额度上限与今日用量 -->
+      <div id="quota-view" style="display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; margin-top: 8px;">
+          <h2 style="font-size: 16px; font-weight: 600;">额度管家</h2>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span style="font-size: 12px; color: var(--text-secondary);"
+              title="今日已用 = 真实转发 + 健康探针（探针同样消耗免费额度）。上限填 0 表示不限；到顶后自动跳过这家检测。">
+              今日已用含探针 · 上限 0 = 不限 · 到顶自动停检</span>
+            <button class="btn" onclick="loadQuotas()"
+              title="重新拉取今日用量与各家上限（只读数据，不发起检测、不消耗上游额度）">↻ 刷新</button>
+          </div>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>提供商</th>
+                <th width="120">今日请求</th>
+                <th width="130">每日请求上限</th>
+                <th width="120">今日 Token</th>
+                <th width="140">每日 Token 上限</th>
+                <th width="100">状态</th>
+                <th width="150">操作</th>
+              </tr>
+            </thead>
+            <tbody id="quotaBody">
+              <tr><td colspan="7" class="empty">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:14px;line-height:1.8;">
+          今日请求 / Token 含<b>健康探针</b>与<b>真实转发</b>两部分，每次检查都会消耗上游免费额度。上限填 <b>0</b> 表示不限；
+          某家到顶后，自动巡检会跳过它，转发也会优先选其它家。改完上限要点行尾<b>保存</b>，
+          不想启用限制就点<b>停限制</b>（上限值保留，随时可再开）。
+        </div>
+      </div> <!-- end quota-view -->
+
+      <!-- 最近请求：从「消耗统计」里独立出来的页签，只看网关真实转发的调用记录 -->
+      <div id="request-view" style="display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; margin-top: 8px; gap: 10px; flex-wrap: wrap;">
+          <h2 style="font-size: 16px; font-weight: 600;">最近请求</h2>
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <span id="requestSummary" style="font-size: 12px; color: var(--text-secondary);"></span>
+            <select id="reqRouterFilter" onchange="switchReqRouter(this.value)"
+              title="按路由组过滤：请求里填的模型名就是路由组名。默认停在你最后一次在「路由配置」里保存的那条路由上"
+              style="padding: 6px 10px; border-radius: 6px; border: 1px solid var(--mac-border); background: transparent; color: var(--text-primary); font-size: 13px; max-width: 190px;">
+              <option value="">全部路由</option>
+            </select>
+            <button class="btn log-range btn-primary" data-hours="24" onclick="switchLogRange(24)">24 小时</button>
+            <button class="btn log-range" data-hours="168" onclick="switchLogRange(168)">近 7 天</button>
+            <button class="btn log-range" data-hours="720" onclick="switchLogRange(720)">近 30 天</button>
+            <button class="btn" id="reqOnlyFailed" onclick="toggleOnlyFailed()">只看失败</button>
+            <button class="btn btn-primary" id="reqAutoBtn" onclick="toggleReqAuto()"
+              title="停在「最近请求」时每 5 秒自动拉一次（只读，不消耗上游额度）；点一下关掉">⏱ 自动刷新：开</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;line-height:1.7;">
+          只记<b>经网关转发</b>的调用（成功、失败、缓存命中都在内），健康探针不进这张表。按时间倒序，最多 100 条；
+          失败行的「错误」列带上游原始报错，鼠标悬停看全文。
+          <span id="requestUpdatedAt" style="margin-left:6px;color:var(--text-secondary);"></span>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th width="150">时间</th>
+                <th>模型 / 渠道</th>
+                <th width="90">结果</th>
+                <th width="90">耗时</th>
+                <th width="70">尝试</th>
+                <th width="110">Token</th>
+                <th width="120">来源</th>
+                <th>错误</th>
+              </tr>
+            </thead>
+            <tbody id="requestBody">
+              <tr><td colspan="8" class="empty">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div> <!-- end request-view -->
+    </div>
+  </div>
+
+
+
+  <!-- Advanced Modal（缓存 / 路由策略 / 虚拟 Key） -->
+  <div class="modal-overlay" id="advancedModal"
+    onclick="if(event.target===this) this.classList.remove('show')">
+    <div class="modal-content" style="max-width: 780px;">
+      <div class="modal-header">
+        <div class="modal-title">⚙️ 高级设置</div>
+        <div class="mac-btn close" onclick="document.getElementById('advancedModal').classList.remove('show')"
+          style="cursor:pointer;"></div>
+      </div>
+      <div class="modal-body">
+        <h3 style="font-size:14px;margin:4px 0 10px;">请求缓存</h3>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="cacheEnabled" onchange="saveCacheConfig()"> 启用
+          </label>
+          <label style="font-size:13px;">TTL
+            <input type="number" id="cacheTtl" min="0" max="86400" style="width:90px;" onchange="saveCacheConfig()"> 秒
+          </label>
+          <span id="cacheStats" style="font-size:12px;color:var(--text-secondary);"></span>
+          <button class="btn" onclick="clearCache()">清空缓存</button>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:16px;">
+          只缓存 temperature ≤ 0.2 的非流式请求（带 tools 的不缓存）。命中不消耗上游额度。
+        </div>
+
+        <h3 style="font-size:14px;margin:4px 0 10px;">路由策略</h3>
+        <select id="routingStrategy" onchange="saveRoutingStrategy()"
+          style="padding:6px 10px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;">
+          <option value="quality">质量优先（可用率 / 延迟 / 模型大小）</option>
+          <option value="cost">成本优先（先便宜的模型）</option>
+        </select>
+
+        <h3 style="font-size:14px;margin:20px 0 10px;">虚拟 Key</h3>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <input id="vkName" placeholder="用途（如 手机）" style="width:140px;padding:6px 10px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;">
+          <input id="vkRpm" type="number" min="0" placeholder="RPM" style="width:80px;padding:6px 10px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;">
+          <input id="vkTpm" type="number" min="0" placeholder="TPM" style="width:100px;padding:6px 10px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;">
+          <button class="btn btn-primary" onclick="createVirtualKey()">生成</button>
+        </div>
+        <div id="vkList" style="font-size:13px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Router Modal -->
+  <div class="modal-overlay" id="routerModal"
+    onclick="if(event.target===this) document.getElementById('routerModal').classList.remove('show')">
+    <div class="modal-content" style="max-width: 1200px;">
+      <div class="modal-header">
+        <div class="modal-title">🔀 自定义路由配置</div>
+        <div class="mac-btn close" onclick="document.getElementById('routerModal').classList.remove('show')"
+          style="cursor: pointer;"></div>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center;">
+          <button class="btn"
+            style="padding:6px 10px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;outline:none;cursor:pointer;"
+            onclick="copyRouterModels()" title="复制当前路由的模型名称">📋</button>
+          <input type="text" id="newRouterName" placeholder="路由名称 (如 vip-router)"
+            style="width:200px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--mac-border); background: transparent; color: var(--text-primary); font-size: 13px; outline: none;">
+          <button class="btn btn-primary" onclick="addRouterGroup()">+ 添加路由</button>
+          <select id="routerSelect" onchange="selectRouter(this.value)"
+            style="flex:0 0 160px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--mac-border); background: transparent; color: var(--text-primary); font-size: 13px; outline: none;">
+            <option value="">-- 选择路由组编辑 --</option>
+          </select>
+          <button class="btn" style="padding:3px 8px;font-size:11px;color:var(--danger);"
+            onclick="deleteSelectedRouter()">🗑 删除</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="renameRouter()">✏️ 修改</button>
+        </div>
+        <!-- Filter bar (reuse main view's style) -->
+        <div class="filter-bar" style="margin-bottom:10px;padding:6px 0;gap:8px;display:flex;flex-wrap:wrap;">
+          <select id="routerProviderFilter" onchange="renderRouterModelTable()"
+            style="padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;outline:none;">
+            <option value="all">全部提供商</option>
+          </select>
+          <input type="text" id="routerSearchFilter" placeholder="搜索模型标识..." oninput="renderRouterModelTable()"
+            style="flex:1;min-width:120px;padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;outline:none;">
+          <button class="btn"
+            style="padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-secondary);font-size:12px;outline:none;"
+            onclick="document.getElementById('routerSearchFilter').value='';renderRouterModelTable();"
+            title="清除搜索">✕</button>
+          <button class="btn" onclick="runRouterSpeedTest(this)"
+            style="padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:12px;outline:none;white-space:nowrap;"
+            title="对下面筛选出的模型逐个发一次流式请求（128 token），测首 Token 与真实解码速度；首测超过 500 tok/s 会自动补测两次取平均。会消耗上游额度">⚡ 测速</button>
+          <select id="routerStabilityHours" onchange="loadRouterStability()"
+            style="padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;outline:none;">
+            <option value="1">最近 1 小时</option>
+            <option value="6">最近 6 小时</option>
+            <option value="24" selected>最近 24 小时</option>
+            <option value="72">最近 3 天</option>
+            <option value="168">最近 7 天</option>
+          </select>
+          <select id="routerStableFilter" onchange="renderRouterModelTable()"
+            style="padding:4px 8px;border-radius:6px;border:1px solid var(--mac-border);background:transparent;color:var(--text-primary);font-size:13px;outline:none;">
+            <option value="all">全部可用性状态</option>
+            <option value="high" selected>稳定 (≥90%)</option>
+            <option value="mid">存在波动 (50%-90%)</option>
+            <option value="low">服务异常 (&lt;50%)</option>
+          </select>
+          <div style="display:flex;align-items:center;">
+            <label class="switch">
+              <input type="checkbox" id="routerHideZeroSuccess" onchange="renderRouterModelTable(); saveFilterState()">
+              <span class="slider"></span>
+            </label>
+            <span style="margin-left:6px;font-size:12px;color:var(--text-secondary);" title="隐藏从未成功调用的模型">隐藏未成功</span>
+          </div>
+        </div>
+        <div id="routerModelTableWrap"
+          style="max-height:520px;overflow-y:auto;border:1px solid var(--mac-border);border-radius:8px;">
+          <table style="width:100%;border-collapse:collapse;">
+            <thead>
+              <tr style="background:var(--mac-window-bg);position:sticky;top:0;z-index:1;">
+                <th style="width:32px;padding:6px 8px;border-bottom:1px solid var(--mac-border);"><input type="checkbox"
+                    id="routerSelectAll" onchange="toggleAllRouterModels(this.checked)" title="全选/取消全选当前筛选结果"></th>
+                <th
+                  style="padding:6px 8px;text-align:left;font-size:12px;border-bottom:1px solid var(--mac-border);cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('model')">模型名称 <span class="sort-icon" id="routerSortIcon_model">⇅</span>
+                </th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:80px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('size')">模型大小 <span class="sort-icon" id="routerSortIcon_size">⇅</span></th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:110px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('context_length')">最大上下文 <span class="sort-icon" id="routerSortIcon_context_length">⇅</span></th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:80px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('availability')">可用率 <span class="sort-icon"
+                    id="routerSortIcon_availability">⇅</span></th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:80px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('ok')">成功/失败 <span class="sort-icon" id="routerSortIcon_ok">⇅</span>
+                </th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:70px;">
+                  错误标记 <span style="font-size:10px;color:var(--text-secondary);">(失败次数)</span>
+                </th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:80px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('ttft')" title="首 Token 延迟：来自手动「⚡ 测速」（流式 128 token），未测过显示 --">首 Token
+                  <span class="sort-icon" id="routerSortIcon_ttft">⇅</span>
+                </th>
+                <th
+                  style="padding:6px 8px;text-align:center;font-size:12px;border-bottom:1px solid var(--mac-border);width:96px;cursor:pointer;user-select:none;"
+                  onclick="toggleRouterSort('real_tps')" title="实测生成速度：首 token 之后的解码速率，点行尾 ⚡ 可单独测这一个模型。带 ≈ 表示上游整包返回，只能给端到端吞吐；×N 表示 N 次均值">实测速度
+                  <span class="sort-icon" id="routerSortIcon_real_tps">⇅</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="routerModelTableBody"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;">
+          <span id="routerSelectedCount" style="font-size:12px;color:var(--text-secondary);"></span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-primary" onclick="saveRouters()">保存路由</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+
+  <!-- Modal -->
+  <div class="modal-overlay" id="modelModal" onclick="if(event.target===this) closeModelManager()">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div class="modal-title" id="modalTitle">管理模型</div>
+        <div class="mac-btn close" onclick="closeModelManager()" style="cursor: pointer;"></div>
+      </div>
+      <div class="modal-body">
+        <div style="margin-bottom: 12px; display: flex; gap: 8px; justify-content: space-between; align-items: center;">
+          <div style="display: flex; gap: 8px;">
+            <button class="btn" onclick="selectAllModels(true)"
+              title="只勾选“有成功率”的模型（近 24 小时有检测记录）；没有成功率记录的保持不勾选。例外：整个列表一条成功率都没有时（全新提供商），会退化为全部勾选">全选</button>
+            <button class="btn" onclick="selectAllModels(false)" title="取消勾选当前列表中可见的全部模型">取消全选</button>
+          </div>
+          <input type="text" id="modalSearchInput" placeholder="搜索模型..." oninput="filterModalModels()"
+            style="padding: 6px 10px; border-radius: 6px; border: 1px solid var(--mac-border); background: transparent; color: var(--text-primary); font-size: 13px; width: 200px; outline: none; box-shadow: inset 0 1px 2px rgba(0,0,0,0.05);">
+        </div>
+        <div id="modalModelList" style="min-height: 200px;">
+          <div class="empty">加载中...</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size: 13px; color: var(--text-secondary);" id="modalStatusText"></span>
+        <div style="display: flex; gap: 12px;">
+          <button class="btn" onclick="closeModelManager()">取消</button>
+          <button class="btn btn-primary" onclick="saveModelSelection()">保存更改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 提供商编辑/添加弹窗 -->
+  <div class="modal-overlay" id="providerModal" onclick="if(event.target===this) closeProviderEditor()">
+    <div class="modal-content" style="max-width: 480px;">
+      <div class="modal-header">
+        <div class="modal-title" id="providerModalTitle">添加提供商</div>
+        <div class="mac-btn close" onclick="closeProviderEditor()" style="cursor: pointer;"></div>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label>提供商名称</label>
+          <input type="text" id="pf_name" placeholder="例如 OpenRouter">
+          <div class="form-hint" id="pf_name_hint" style="display:none;">编辑模式下名称不可修改</div>
+        </div>
+        <div class="form-field">
+          <label>Base URL</label>
+          <input type="text" id="pf_base_url" placeholder="https://api.example.com/v1">
+        </div>
+        <div class="form-field">
+          <label>API Key</label>
+          <input type="password" id="pf_api_key" placeholder="sk-...">
+          <label class="form-check" style="margin-top: 8px; margin-bottom: 0;">
+            <input type="checkbox" id="pf_show_key"
+              onchange="document.getElementById('pf_api_key').type = this.checked ? 'text' : 'password';">
+            <span>显示密钥</span>
+          </label>
+        </div>
+        <label class="form-check">
+          <input type="checkbox" id="pf_free_only" checked>
+          <span>仅拉取免费模型 (free_only)</span>
+        </label>
+        <div id="providerModalMsg" style="font-size: 12px; display: none;"></div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size: 12px; color: var(--text-secondary);" id="providerModalHint"></span>
+        <div style="display: flex; gap: 12px;">
+          <button class="btn" onclick="closeProviderEditor()">取消</button>
+          <button class="btn btn-primary" id="providerSaveBtn" onclick="submitProviderForm()">保存并拉取模型</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 最近检查日志弹窗 -->
+  <div class="modal-overlay" id="checkLogModal" onclick="if(event.target===this) closeCheckLog()">
+    <div class="modal-content" style="max-width: 860px;">
+      <div class="modal-header">
+        <div class="modal-title">最近检查日志</div>
+        <div class="mac-btn close" onclick="closeCheckLog()" style="cursor: pointer;"></div>
+      </div>
+      <div class="modal-body">
+        <div class="check-log-section">
+          <div class="check-log-section-head">
+            <span class="check-log-section-title">🔍 最近一次单服务商检查</span>
+            <span id="checkLogProviderMeta" class="check-log-section-meta">加载中...</span>
+          </div>
+          <div id="checkLogProviderBody" class="check-log-body">暂无记录</div>
+        </div>
+        <div class="check-log-section">
+          <div class="check-log-section-head">
+            <span class="check-log-section-title">🌐 最近一次全量检查</span>
+            <span id="checkLogAllMeta" class="check-log-section-meta">加载中...</span>
+          </div>
+          <div id="checkLogAllBody" class="check-log-body">暂无记录</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size:12px;color:var(--text-secondary);">每个槽位只保留最新一份，日志不含 API Key</span>
+        <button class="btn btn-primary" onclick="closeCheckLog()">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/main.js"></script>
+</body>
+
+</html>
